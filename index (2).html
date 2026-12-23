@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Egg order book</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eceee8;--card:#fff;--ink:#22302a;--soft:#5d6b63;--line:#cfd5cb;--yolk:#f5b800;--green:#3f6b50}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#18201c;--card:#222c27;--ink:#edf0ea;--soft:#a9b5ad;--line:#3a4840;--green:#8dc29f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Bricolage Grotesque",system-ui,sans-serif}
+header{background:var(--yolk);color:#22302a;padding:20px max(16px,calc(50% - 500px))}
+h1{margin:0 0 10px;font-size:2rem}
+h2{font-size:1.2rem;margin:0 0 10px}
+main{max-width:1032px;margin:auto;padding:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+label{display:flex;flex-direction:column;font-size:.85rem;flex:1 1 130px}
+input,select,button{font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+button{cursor:pointer}
+button.main{background:var(--green);color:var(--card);border-color:var(--green);font-weight:700}
+:focus-visible{outline:3px solid var(--yolk);outline-offset:1px}
+.totals{display:flex;flex-wrap:wrap;gap:12px 40px}
+.totals b{display:block;font-size:1.8rem}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}
+.n{text-align:right;font-variant-numeric:tabular-nums}
+svg{display:block;min-width:100%}
+svg text{fill:var(--ink);font-size:11px}
+.soft{color:var(--soft)}
+#printArea{max-width:1000px;margin:16px auto 0;padding:0 16px}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;max-width:340px;width:90%}
+@media print{body{background:#fff;color:#000}header,main,.noprint,dialog{display:none}#printArea{margin:0;padding:10px}th,td{border-color:#999}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Egg order book</h1>
+  <div class="row">
+    <label>Order sheet<select id="sheet"></select></label>
+    <button id="newS">New sheet</button>
+    <button id="renS">Rename</button>
+    <button id="delS">Delete sheet</button>
+  </div>
+</header>
+<div id="printArea" hidden></div>
+<main>
+  <p id="warn" role="alert"></p>
+  <section>
+    <h2 id="formTitle">Add an order</h2>
+    <form id="form" class="row">
+      <label>Delivery date<input type="date" id="date" required></label>
+      <label>Customer name<input id="name" required list="names" autocomplete="off"></label>
+      <datalist id="names"></datalist>
+      <label>Egg size<select id="size"><option>XS</option><option>S</option><option>M</option><option selected>L</option><option>XL</option><option>XXL</option><option>Jumbo</option></select></label>
+      <label>Trays<input type="number" id="qty" min="1" step="1" required></label>
+      <label>Selling price per tray (₱, customer pays us)<input type="number" id="price" min="0" step="0.01" required></label>
+      <label>Supplier cost per tray (₱, we pay)<input type="number" id="cost" min="0" step="0.01"></label>
+      <button class="main" id="save">Add order</button>
+      <button type="button" id="cancel" hidden>Cancel edit</button>
+    </form>
+  </section>
+  <section class="totals" id="totals"></section>
+  <section>
+    <h2>Orders</h2>
+    <div class="scroll" id="orders"></div>
+    <p class="row"><button id="csv">Download sheet (CSV)</button><button id="print">Print names list</button></p>
+  </section>
+  <section><h2>Total per customer</h2><div class="scroll" id="customers"></div></section>
+  <section>
+    <h2>Weekly results</h2>
+    <label style="max-width:220px">Show data from<select id="scope"><option value="all">All sheets</option><option value="one">This sheet only</option></select></label>
+    <div id="charts"></div>
+  </section>
+  <section>
+    <h2>Backup</h2>
+    <p class="soft">Orders are saved only in this browser on this device. Download a backup often.</p>
+    <div class="row"><button id="backup">Download backup of all sheets</button><label>Restore from a backup file<input type="file" id="restore" accept=".json"></label></div>
+  </section>
+</main>
+<dialog id="dlg"><p id="dMsg"></p><input id="dIn" aria-labelledby="dMsg" style="width:100%"><p class="row"><button type="button" class="main" id="dOk">OK</button><button type="button" id="dNo">Cancel</button></p></dialog>
+<script>
+const KEY='eggOrderBook', $=id=>document.getElementById(id);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const peso=n=>'₱'+n.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});
+const ymd=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+let data,editing=null,canSave=true;
+try{data=JSON.parse(localStorage.getItem(KEY))}catch(e){canSave=false;$('warn').textContent='Saved orders could not be read, so changes will not be saved.'}
+if(!data){const id=uid();data={current:id,sheets:[{id,title:'My first sheet',orders:[]}]}}
+const cur=()=>data.sheets.find(s=>s.id===data.current)||data.sheets[0];
+function store(){if(!canSave)return;try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){$('warn').textContent='Could not save in this browser. Download a backup before closing.'}}
+const sum=(a,f)=>a.reduce((t,o)=>t+f(o),0);
+const sales=o=>o.qty*o.price, profit=o=>o.qty*(o.price-o.cost);
+const who=o=>o.name.trim().toLowerCase();
+function byCustomer(list){const m={};list.forEach(o=>{const c=m[who(o)]||(m[who(o)]={name:o.name,trays:0,total:0});c.trays+=o.qty;c.total+=sales(o)});return Object.values(m).sort((a,b)=>a.name.localeCompare(b.name))}
+function table(head,rows){return '<table><thead><tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table>'}
+const td=(v,n)=>'<td'+(n?' class="n"':'')+'>'+v+'</td>';
+
+function ask(msg,value){return new Promise(done=>{
+  const d=$('dlg'),text=value!==undefined;let out=null;
+  $('dMsg').textContent=msg;$('dIn').hidden=!text;$('dIn').value=text?value:'';
+  $('dOk').onclick=()=>{out=text?$('dIn').value.trim():true;d.close()};
+  $('dNo').onclick=()=>d.close();
+  $('dIn').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('dOk').click()}};
+  d.onclose=()=>done(out);d.showModal();
+})}
+function render(){
+  $('printArea').hidden=true;
+  const s=cur();data.current=s.id;
+  $('sheet').innerHTML=data.sheets.map(x=>'<option value="'+esc(x.id)+'"'+(x.id===s.id?' selected':'')+'>'+esc(x.title)+'</option>').join('');
+  const list=[...s.orders].sort((a,b)=>a.date.localeCompare(b.date)), cs=byCustomer(list);
+  $('totals').innerHTML=[['Total payment',peso(sum(list,sales))],['Total trays',sum(list,o=>o.qty)],['Customers',cs.length],['Profit',peso(sum(list,profit))]].map(x=>'<div>'+x[0]+'<b>'+x[1]+'</b></div>').join('');
+  $('orders').innerHTML=list.length?table(['Delivery','Customer','Size','Trays','Selling price/tray','Supplier cost/tray','Customer pays',''],list.map(o=>'<tr>'+td(esc(o.date))+td(esc(o.name))+td(esc(o.size))+td(o.qty,1)+td(peso(o.price),1)+td(peso(o.cost),1)+td(peso(sales(o)),1)+td('<button data-edit="'+esc(o.id)+'">Edit</button> <button data-del="'+esc(o.id)+'">Delete</button>')+'</tr>')):'<p class="soft">No orders yet. Add the first one above.</p>';
+  $('customers').innerHTML=cs.length?table(['Customer','Trays','Total payment'],cs.map(c=>'<tr>'+td(esc(c.name))+td(c.trays,1)+td(peso(c.total),1)+'</tr>')):'<p class="soft">Totals appear after you add an order.</p>';
+  $('names').innerHTML=[...new Set(data.sheets.flatMap(x=>x.orders.map(o=>o.name)))].map(n=>'<option value="'+esc(n)+'">').join('');
+  charts();
+}
+function charts(){
+  const list=$('scope').value==='all'?data.sheets.flatMap(s=>s.orders):cur().orders, weeks={};
+  list.forEach(o=>{const d=new Date(o.date+'T00:00');d.setDate(d.getDate()-(d.getDay()+6)%7);(weeks[ymd(d)]||(weeks[ymd(d)]=[])).push(o)});
+  const keys=Object.keys(weeks).sort();
+  if(!keys.length){$('charts').innerHTML='<p class="soft">Graphs appear after you add an order.</p>';return}
+  const bar=(title,f,fmt)=>{
+    const all=keys.map(k=>f(weeks[k])), avg=sum(all,v=>v)/all.length, shown=keys.slice(-12);
+    const vals=all.slice(-12), hi=Math.max(0,...vals), lo=Math.min(0,...vals), span=hi-lo||1;
+    const y=v=>20+(hi-v)/span*110, w=Math.max(600,shown.length*80), step=w/Math.max(shown.length,6);
+    return '<h3>'+title+'</h3><p class="soft">Weekly average: '+fmt(avg)+'</p><div class="scroll"><svg width="'+w+'" height="170" role="img" aria-label="'+title+' by week">'+vals.map((v,i)=>{const x=i*step+step*.2,bw=step*.6;return '<rect x="'+x+'" y="'+Math.min(y(v),y(0))+'" width="'+bw+'" height="'+Math.abs(y(v)-y(0))+'" rx="3" fill="'+(v<0?'#c2412d':'#e0a800')+'"/><text text-anchor="middle" x="'+(x+bw/2)+'" y="'+(Math.min(y(v),y(0))-5)+'">'+fmt(v)+'</text><text text-anchor="middle" x="'+(x+bw/2)+'" y="162">'+shown[i].slice(5)+'</text>'}).join('')+'<line x1="0" x2="'+w+'" y1="'+y(avg)+'" y2="'+y(avg)+'" stroke="currentColor" stroke-dasharray="5 4"/></svg></div>';
+  };
+  $('charts').innerHTML='<p class="soft">Weeks start on Monday (labels are month-day). The dashed line is the average of weeks with orders. The graphs show up to the latest 12 weeks.</p>'+bar('Profit',a=>sum(a,profit),peso)+bar('Trays sold',a=>sum(a,o=>o.qty),v=>+v.toFixed(1))+bar('Customers',a=>new Set(a.map(who)).size,v=>+v.toFixed(1));
+}
+function resetForm(){editing=null;$('form').reset();$('date').value=ymd(new Date());$('formTitle').textContent='Add an order';$('save').textContent='Add order';$('cancel').hidden=true}
+$('form').onsubmit=e=>{
+  e.preventDefault();
+  const o={id:editing||uid(),date:$('date').value,name:$('name').value.trim(),size:$('size').value,qty:+$('qty').value,price:+$('price').value};
+  if(!o.name)return;
+  o.cost=$('cost').value===''?0:+$('cost').value;
+  const a=cur().orders,i=a.findIndex(x=>x.id===editing);
+  i<0?a.push(o):a[i]=o;
+  store();resetForm();render();
+};
+$('orders').onclick=async e=>{
+  const {edit,del}=e.target.dataset,a=cur().orders;
+  if(edit){const o=a.find(x=>x.id===edit);editing=edit;['date','name','size','qty','price','cost'].forEach(k=>$(k).value=o[k]);$('formTitle').textContent='Edit order';$('save').textContent='Save changes';$('cancel').hidden=false;$('form').scrollIntoView()}
+  if(del&&await ask('Delete this order?')){cur().orders=a.filter(x=>x.id!==del);store();resetForm();render()}
+};
+$('cancel').onclick=resetForm;
+$('sheet').onchange=e=>{data.current=e.target.value;store();resetForm();render()};
+$('scope').onchange=charts;
+$('newS').onclick=async()=>{const t=await ask('Name for the new sheet:','Orders '+ymd(new Date()));if(!t)return;const id=uid();data.sheets.push({id,title:t,orders:[]});data.current=id;store();resetForm();render()};
+$('renS').onclick=async()=>{const t=await ask('New name:',cur().title);if(t){cur().title=t;store();render()}};
+$('delS').onclick=async()=>{const s=cur();if(!await ask('Delete "'+s.title+'" and all its orders?'))return;data.sheets=data.sheets.filter(x=>x!==s);if(!data.sheets.length)data.sheets.push({id:uid(),title:'My first sheet',orders:[]});data.current=data.sheets[0].id;store();resetForm();render()};
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+$('csv').onclick=()=>{
+  const q=v=>{v=String(v);if(typeof v==='string'&&/^[=+@\t\r]|^-(?!\d)/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'};
+  const rows=[['Delivery date','Customer','Size','Trays','Selling price per tray','Supplier cost per tray','Customer pays','Profit'],...cur().orders.map(o=>[o.date,o.name,o.size,o.qty,o.price,o.cost,sales(o).toFixed(2),profit(o).toFixed(2)])];
+  download(cur().title.replace(/[\\/:*?"<>|]/g,'-')+'.csv','\ufeff'+rows.map(r=>r.map(q).join(',')).join('\r\n'),'text/csv');
+};
+$('print').onclick=()=>{
+  const cs=byCustomer(cur().orders);
+  const list='<h2>'+esc(cur().title)+': customer names</h2>'+table(['#','Customer','Trays','Total','Delivered / paid'],cs.map((c,i)=>'<tr>'+td(i+1)+td(esc(c.name))+td(c.trays,1)+td(peso(c.total),1)+td('')+'</tr>'));
+  const area=$('printArea');
+  area.innerHTML='<section><div class="scroll">'+list+'</div><p class="row noprint"><button class="main" id="doPrint">Print</button><button id="dlList">Download list</button><button id="closeList">Close</button></p><p class="soft noprint">If Print does nothing, download the list, open the file in your browser and print it from there.</p></section>';
+  area.hidden=false;area.scrollIntoView();
+  $('doPrint').onclick=()=>window.print();
+  $('closeList').onclick=()=>area.hidden=true;
+  $('dlList').onclick=()=>download('customer-names.html','<meta charset="utf-8"><style>body{font-family:sans-serif}th,td{border:1px solid #999;padding:6px 12px;text-align:left}table{border-collapse:collapse}</style>'+list,'text/html');
+};
+$('backup').onclick=()=>download('egg-orders-backup-'+ymd(new Date())+'.json',JSON.stringify(data),'application/json');
+$('restore').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    const d=JSON.parse(await f.text());
+    if(!d.sheets.length||!d.sheets.every(s=>Array.isArray(s.orders)&&s.orders.every(o=>typeof o.name==='string'&&typeof o.date==='string'&&[o.qty,o.price,o.cost].every(Number.isFinite))))throw 0;
+    if(await ask('Replace all sheets on this device with the backup?')){data=d;canSave=true;$('warn').textContent='';store();resetForm();render()}
+  }catch(err){$('warn').textContent='That file is not an egg order backup.'}
+  e.target.value='';
+};
+resetForm();render();
+</script>
+</body>
+</html>
